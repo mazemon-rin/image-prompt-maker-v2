@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPromptModel, buildCore, adaptPrompt, createCharacterSheetModel, buildCharacterSheetPrompt } from '../src/prompt-builder.mjs';
+import { createPromptModel, buildCore, adaptPrompt, buildRepairPrompt, createCharacterSheetModel, buildCharacterSheetPrompt } from '../src/prompt-builder.mjs';
 import { ids, textIds } from '../src/prompt-dictionary.mjs';
 import { validateBackupPayload } from '../src/storage.mjs';
 
@@ -25,6 +25,32 @@ test('Adapters preserve the same semantic core', () => {
   for (const adapter of ['generic', 'chatgpt', 'gemini']) assert.match(adaptPrompt(model, adapter), /a cat/);
 });
 
+test('Optional reference roles and preserve/change constraints remain legacy-safe', () => {
+  const legacy = createPromptModel({ subject: 'a cat' });
+  assert.deepEqual(legacy.references, []);
+  assert.deepEqual(legacy.preserve, []);
+  assert.deepEqual(legacy.change, []);
+  const model = createPromptModel({ subject: 'a character at a desk', references: [{ role: 'character identity', details: 'face, brown hair and white hoodie' }, { role: 'room background', details: 'window left, bookcase right' }], preserve: ['same face', 'room layout'], change: ['camera angle'] });
+  const prompt = buildCore(model);
+  assert.match(prompt, /Reference image 1 role: character identity/);
+  assert.match(prompt, /Reference image 2 role: room background/);
+  assert.match(prompt, /Keep unchanged: same face; room layout/);
+  assert.match(prompt, /Change only: camera angle/);
+});
+
+test('Repair prompt separates target, changes, preserved details, and exclusions per adapter', () => {
+  const input = { target: 'the speech balloon on page 2', change: ['replace its text with 「確認した？」'], preserve: ['character faces', 'page number 2/4'], exclusions: ['episode title'] };
+  for (const adapter of ['chatgpt', 'gemini', 'generic']) {
+    const prompt = buildRepairPrompt(input, adapter);
+    assert.match(prompt, /Edit target: the speech balloon on page 2/);
+    assert.match(prompt, /Change only: replace its text/);
+    assert.match(prompt, /Keep unchanged: character faces; page number 2\/4/);
+    assert.match(prompt, /Do not add: episode title/);
+  }
+  assert.equal(buildRepairPrompt({ target: '', change: 'x' }), '');
+  assert.equal(buildRepairPrompt({ target: 'page 1', change: [] }), '');
+});
+
 test('Adjustment values are bounded to the dictionary levels', () => {
   const prompt = buildCore(createPromptModel({ subject: 'test', adjustments: { detail: 99, color: -5 } }));
   assert.match(prompt, /highly detailed/);
@@ -41,13 +67,14 @@ test('Backup validation rejects empty, malformed, and unknown versions', () => {
 test('Text overlay disabled preserves the legacy prompt and model compatibility', () => {
   const legacy = createPromptModel({ subject: 'a cat' });
   assert.equal(legacy.textOverlay.enabled, false);
-  assert.doesNotMatch(buildCore(legacy), /include the text/);
+  assert.doesNotMatch(buildCore(legacy), /Required text \(exact/);
 });
 
 test('Text overlay adds content, style, layout, position, size, and overlap guidance', () => {
   const model = createPromptModel({ subject: 'a girl', negative: ['text', 'logo'], textOverlay: { enabled: true, content: '夏の思い出', style: 'bold', layout: 'top-title', position: 'top-center', size: 'large', avoidSubjectOverlap: true } });
   const prompt = buildCore(model);
   assert.match(prompt, /夏の思い出/);
+  assert.match(prompt, /exact, verbatim, render exactly once, no extra characters/);
   assert.match(prompt, /bold strong typography/);
   assert.match(prompt, /top title text/);
   assert.match(prompt, /top center/);

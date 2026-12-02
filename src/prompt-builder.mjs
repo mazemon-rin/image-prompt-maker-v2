@@ -14,6 +14,10 @@ export function createPromptModel(overrides = {}) {
     lighting: 'natural-light',
     adjustments: { detail: 2, color: 2, background: 2, mood: 2 },
     negative: [],
+    // Optional, legacy-safe guidance for user-attached reference images and edits.
+    references: [],
+    preserve: [],
+    change: [],
     adapter: 'generic',
     textOverlay: { enabled: false, content: '', style: 'simple', layout: 'center-large', position: 'center', size: 'medium', avoidSubjectOverlap: true },
     ...overrides,
@@ -33,6 +37,10 @@ export function buildCore(model) {
       : 'include a person in the scene without fixing gender, age, or appearance'
     : '';
   const parts = [m.subject.trim(), personInstruction, usesCharacter ? m.character?.prompt || '' : '', dictionary.style[m.style], composition, dictionary.lighting[m.lighting]];
+  const referenceLines = (m.references || []).filter((item) => item && String(item.role || '').trim()).map((item, index) => `Reference image ${index + 1} role: ${String(item.role).trim()}${item.details ? `; use it for ${String(item.details).trim()}` : ''}.`);
+  if (referenceLines.length) parts.push(referenceLines.join(' '));
+  if (m.preserve?.length) parts.push(`Keep unchanged: ${m.preserve.map(String).map((item) => item.trim()).filter(Boolean).join('; ')}.`);
+  if (m.change?.length) parts.push(`Change only: ${m.change.map(String).map((item) => item.trim()).filter(Boolean).join('; ')}.`);
   if (usesCharacter && m.outfitStyle) {
     if (m.characterMode === 'character-sheet') parts.push(`Keep the same character identity, face, perceived age, hairstyle, hair color, eyes, body proportions and distinctive features. Change only the outfit according to the selected style: ${outfitLabels[m.outfitStyle] || m.outfitStyle}. Prioritize this selected outfit over the Character Sheet base outfit.`);
     else parts.push(`Create the character wearing ${outfitLabels[m.outfitStyle] || m.outfitStyle}.`);
@@ -42,7 +50,7 @@ export function buildCore(model) {
   for (const key of Object.keys(dictionary.adjustment)) parts.push(dictionary.adjustment[key][Math.max(0, Math.min(4, Number(m.adjustments[key] ?? 2)))]);
   if (m.textOverlay.enabled && m.textOverlay.content.trim()) {
     const t = m.textOverlay;
-    parts.push(`include the text "${t.content.trim()}" in ${dictionary.textStyle[t.style] || dictionary.textStyle.simple}, ${dictionary.textLayout[t.layout] || dictionary.textLayout['center-large']}, at the ${dictionary.textPosition[t.position] || dictionary.textPosition.center} in a ${dictionary.textSize[t.size] || dictionary.textSize.medium} size`);
+    parts.push(`Required text (exact, verbatim, render exactly once, no extra characters): "${t.content.trim()}". Place it in ${dictionary.textStyle[t.style] || dictionary.textStyle.simple}, ${dictionary.textLayout[t.layout] || dictionary.textLayout['center-large']}, at the ${dictionary.textPosition[t.position] || dictionary.textPosition.center}, in a ${dictionary.textSize[t.size] || dictionary.textSize.medium} size`);
     if (t.avoidSubjectOverlap) parts.push('do not cover the main subject or face, use available whitespace');
   }
   return parts.filter(Boolean).join(', ');
@@ -54,6 +62,26 @@ export function adaptPrompt(model, adapter = model.adapter || 'generic') {
   if (adapter === 'chatgpt') return `Create an image based on this description:\n${core}${negatives.length ? `\nAvoid: ${negatives.join(', ')}` : ''}`;
   if (adapter === 'gemini') return `Image prompt:\n${core}${negatives.length ? `\nPlease avoid ${negatives.join(', ')}.` : ''}`;
   return `${core}${negatives.length ? `\nNegative: ${negatives.join(', ')}` : ''}`;
+}
+
+/** Build a focused image-edit prompt without changing the stored PromptModel schema. */
+export function buildRepairPrompt({ target, change, preserve = [], exclusions = [] } = {}, adapter = 'generic') {
+  const targetText = String(target || '').trim();
+  const changes = (Array.isArray(change) ? change : [change]).map((item) => String(item || '').trim()).filter(Boolean);
+  const preserved = (Array.isArray(preserve) ? preserve : [preserve]).map((item) => String(item || '').trim()).filter(Boolean);
+  const excluded = (Array.isArray(exclusions) ? exclusions : [exclusions]).map((item) => String(item || '').trim()).filter(Boolean);
+  if (!targetText || !changes.length) return '';
+  const sections = [
+    `Edit target: ${targetText}.`,
+    `Change only: ${changes.join('; ')}.`,
+    preserved.length ? `Keep unchanged: ${preserved.join('; ')}.` : '',
+    excluded.length ? `Do not add: ${excluded.join('; ')}.` : '',
+    'Inspect the edited result against these requirements.'
+  ].filter(Boolean);
+  const core = sections.join('\n');
+  if (adapter === 'chatgpt') return `Edit the provided image.\n${core}`;
+  if (adapter === 'gemini') return `Image edit instructions:\n${core}`;
+  return core;
 }
 
 export function createCharacterSheetModel(overrides = {}) {
